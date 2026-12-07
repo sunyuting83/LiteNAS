@@ -2,6 +2,7 @@ package main
 
 import (
 	Badger "LiteNAS/badger"
+	"LiteNAS/controller/Network"
 	"LiteNAS/database"
 	"LiteNAS/router"
 	"LiteNAS/utils"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -41,7 +43,20 @@ func main() {
 	defer database.CloseDB()
 	defer Badger.BadgerDB.Close()
 
-	// 5. 初始化路由
+	// 5. 初始化网络驱动与局域网发现服务
+	Network.InitDefaultController()
+	httpPort, err := strconv.Atoi(conf.Port)
+	if err != nil || httpPort <= 0 {
+		httpPort = 13008
+	}
+	discoverySvc, err := Network.StartDiscovery(httpPort)
+	if err != nil {
+		log.Printf("启动局域网发现服务失败: %v", err)
+	} else {
+		defer discoverySvc.Shutdown()
+	}
+
+	// 6. 初始化路由
 	gin.SetMode(gin.DebugMode)
 	app := router.InitRouter(conf.SECRET_KEY, currentPath, conf.FormMemory)
 

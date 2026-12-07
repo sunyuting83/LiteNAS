@@ -2,6 +2,7 @@ package middleware
 
 import (
 	BadgerDB "LiteNAS/badger"
+	"LiteNAS/database"
 	"LiteNAS/utils"
 	"encoding/json"
 	"errors"
@@ -144,6 +145,31 @@ func AuthMiddleware(secretKey string) gin.HandlerFunc {
 		// 存入 user_id 供后续业务逻辑使用
 		c.Set("user_id", cacheData.UserID)
 
+		c.Next()
+	}
+}
+
+// AdminOnlyMiddleware restricts access to active administrator accounts.
+func AdminOnlyMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uidRaw, exists := c.Get("user_id")
+		if !exists {
+			c.JSON(http.StatusUnauthorized, gin.H{"status": 1, "message": "未登录，请先登录"})
+			c.Abort()
+			return
+		}
+		uid, ok := uidRaw.(uint)
+		if !ok || uid == 0 || database.DB == nil {
+			c.JSON(http.StatusForbidden, gin.H{"status": 1, "message": "需要管理员权限"})
+			c.Abort()
+			return
+		}
+		user, err := database.CheckUserID(uid)
+		if err != nil || !user.IsAdmin || user.Status != 0 {
+			c.JSON(http.StatusForbidden, gin.H{"status": 1, "message": "需要管理员权限"})
+			c.Abort()
+			return
+		}
 		c.Next()
 	}
 }

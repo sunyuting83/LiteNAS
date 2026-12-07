@@ -2,6 +2,7 @@ package router
 
 import (
 	"LiteNAS/controller/File"
+	"LiteNAS/controller/Network"
 	"LiteNAS/controller/Storage"
 	"LiteNAS/controller/Users"
 	"LiteNAS/middleware"
@@ -64,6 +65,15 @@ func InitRouter(secretKey string, currentPath string, formMemory int64) *gin.Eng
 			storageApi.POST("/lvm/remove", Storage.RemoveLV)
 			storageApi.GET("/lvm/health", Storage.CheckLVMHealth)
 			storageApi.GET("/lvm/smart", Storage.GetDiskSmartInfo)
+		}
+
+		networkApi := private.Group("/network")
+		networkApi.Use(middleware.AdminOnlyMiddleware())
+		{
+			networkApi.GET("/interfaces", Network.ListInterfaces)
+			networkApi.POST("/ipv4", Network.ConfigureIPv4)
+			networkApi.POST("/ipv6", Network.ToggleIPv6)
+			networkApi.POST("/confirm", Network.ConfirmNetwork)
 		}
 
 	}
