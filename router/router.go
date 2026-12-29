@@ -4,6 +4,7 @@ import (
 	"LiteNAS/controller/File"
 	"LiteNAS/controller/Network"
 	"LiteNAS/controller/Storage"
+	"LiteNAS/controller/System"
 	"LiteNAS/controller/Users"
 	"LiteNAS/middleware"
 
@@ -50,6 +51,16 @@ func InitRouter(secretKey string, currentPath string, formMemory int64) *gin.Eng
 				}
 				go conn.ReadLoop()
 			})
+
+			systemAdminApi := systemApi.Group("")
+			systemAdminApi.Use(middleware.AdminOnlyMiddleware())
+			{
+				systemAdminApi.GET("/info", System.GetInfo)
+				systemAdminApi.POST("/power", System.PowerControl)
+				systemAdminApi.POST("/hostname", System.UpdateHostname)
+				systemAdminApi.POST("/time", System.UpdateTime)
+				systemAdminApi.GET("/timezones", System.ListTimezones)
+			}
 		}
 
 		storageApi := private.Group("/storage")
