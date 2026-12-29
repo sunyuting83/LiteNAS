@@ -2,11 +2,14 @@ package router
 
 import (
 	"LiteNAS/controller/File"
+	"LiteNAS/controller/Market"
 	"LiteNAS/controller/Network"
+	"LiteNAS/controller/Shares"
 	"LiteNAS/controller/Storage"
 	"LiteNAS/controller/System"
 	"LiteNAS/controller/Users"
 	"LiteNAS/middleware"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 )
@@ -87,7 +90,48 @@ func InitRouter(secretKey string, currentPath string, formMemory int64) *gin.Eng
 			networkApi.POST("/confirm", Network.ConfirmNetwork)
 		}
 
+		sharesApi := private.Group("/shares")
+		{
+			sharesApi.GET("", Shares.ListShares)
+			sharesApi.GET("/paths", Shares.ListSharePaths)
+			sharesApi.POST("", Shares.CreateShare)
+			sharesApi.PUT("/:id", Shares.UpdateShare)
+			sharesApi.DELETE("/:id", Shares.DeleteShare)
+			sharesApi.POST("/:id/join", Shares.JoinShare)
+		}
+
+		marketApi := private.Group("/market")
+		marketApi.Use(middleware.AdminOnlyMiddleware())
+		{
+			marketApi.GET("/registry", Market.GetRegistry)
+			marketApi.GET("/settings", Market.GetSettings)
+			marketApi.PUT("/settings", Market.UpdateSettings)
+			marketApi.POST("/install", Market.InstallPlugin)
+			marketApi.POST("/upload", Market.UploadPlugin)
+		}
+
+		pluginsApi := private.Group("/plugins")
+		{
+			pluginsApi.GET("/installed", Market.ListInstalled)
+			pluginsApi.DELETE("/:id", middleware.AdminOnlyMiddleware(), Market.UninstallPlugin)
+			adminOnly := middleware.AdminOnlyMiddleware()
+			pluginsApi.Any("/:id/*path", func(c *gin.Context) {
+				if c.Request.Method == http.MethodPost && c.Param("path") == "/action" {
+					adminOnly(c)
+					if c.IsAborted() {
+						return
+					}
+					Market.PluginAction(c)
+					return
+				}
+				Market.ProxyPluginHTTP(c)
+			})
+		}
+
 	}
+
+	// Serve plugin static frontend assets from /var/lib/litenas/plugins/<id>/web/
+	r.GET("/plugins/:id/web/*filepath", Market.ServePluginWeb)
 
 	return r
 }

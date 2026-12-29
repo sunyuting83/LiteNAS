@@ -2,6 +2,7 @@ package Network
 
 import (
 	"LiteNAS/service/netdriver"
+	"LiteNAS/service/sharedriver"
 	"errors"
 	"fmt"
 	"log"
@@ -70,6 +71,7 @@ type Controller struct {
 	listIfaces    func() ([]net.Interface, error)
 	ifaceByName   func(string) (*net.Interface, error)
 	ifaceAddrs    func(net.Interface) ([]net.Addr, error)
+	onConfirm     func()
 }
 
 var (
@@ -104,6 +106,11 @@ func InitDefaultController() *Controller {
 			drv = netdriver.NewDebianDriver()
 		}
 		defaultController = NewController(drv, netdriver.NewRollbackManager(drv))
+		defaultController.onConfirm = func() {
+			if err := sharedriver.SyncNFSSubnet(); err != nil {
+				log.Printf("[network] sync NFS subnet after confirm failed: %v", err)
+			}
+		}
 	})
 	return defaultController
 }
@@ -309,6 +316,10 @@ func (ctl *Controller) ConfirmNetwork(c *gin.Context) {
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"status": 1, "message": "保存网络配置失败: " + err.Error()})
 		return
+	}
+
+	if ctl.onConfirm != nil {
+		ctl.onConfirm()
 	}
 
 	c.JSON(http.StatusOK, gin.H{

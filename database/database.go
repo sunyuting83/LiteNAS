@@ -45,7 +45,7 @@ func InitDB(defaultAdminPwd string) {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 
 	// 4. 自动迁移
-	_ = DB.AutoMigrate(&Manager{}, &SystemSetting{})
+	_ = DB.AutoMigrate(&Manager{}, &SystemSetting{}, &Share{}, &InstalledPlugin{})
 
 	// 5. 初始化默认管理员
 	initAdmin(defaultAdminPwd)

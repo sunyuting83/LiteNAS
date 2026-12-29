@@ -1,0 +1,43 @@
+syntax = "proto3";
+package litenas.plugin.v1;
+option go_package = "LiteNAS/proto/pluginpb";
+
+service CoreService {
+  rpc VerifyToken(TokenRequest) returns (TokenResponse);          // scope: auth:verify
+  rpc GetSystemInfo(Empty) returns (SystemInfoResponse);          // scope: sys:info
+  rpc EmitEvent(EventRequest) returns (Empty);                    // scope: ws:push
+}
+
+service PluginService {
+  rpc HealthCheck(Empty) returns (HealthResponse);
+  rpc Shutdown(Empty) returns (Empty);
+}
+
+message Empty {}
+
+message TokenRequest {
+  string token = 1;
+}
+
+message TokenResponse {
+  bool valid = 1;
+  uint64 user_id = 2;
+  string username = 3;
+  string role = 4;
+}
+
+message SystemInfoResponse {
+  string hostname = 1;
+  string arch = 2;
+  string version = 3;
+}
+
+message EventRequest {
+  string type = 1;
+  string payload_json = 2;
+}
+
+message HealthResponse {
+  bool ok = 1;
+  string status = 2;
+}

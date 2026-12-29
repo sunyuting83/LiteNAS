@@ -38,33 +38,34 @@
 * **Hostname (DB-backed)**: `POST /api/system/hostname` persists the display name in SQLite `system_settings` (`key`, `value`, `updated_at`) without modifying OS hostname files; `GET /api/system/info` reads DB value with `os.Hostname()` fallback.
 * **Power Control**: `POST /api/system/power` validates `reboot` | `shutdown`, responds immediately with HTTP 200, and executes `sync` + power command asynchronously after a 2-second delay.
 
+### 2.6 Network Shares (SMB / NFS) (`controller/Shares/`, `service/sharedriver/`)
+* **Architecture**: DB-backed (`shares` table in SQLite via `database/shares.go`) as source of truth — never regex-edits `/etc/samba/smb.conf`. Full template re-render to `/etc/litenas/smb_shares.conf` (via `include =` in `smb.conf`, inserted under `[global]`) and `/etc/exports.d/litenas.exports`, followed by OS-adapted hot-reload (`debian.go`: `smbcontrol` -> `systemctl`/`service`, `exportfs -ra`; `alpine.go`: `smbcontrol` -> OpenRC `rc-service`, `exportfs -ra`).
+* **Endpoints (`/api/shares`, under `AuthMiddleware`)**: `GET /api/shares` (admin: all; user: owned or in `allowed_users`), `GET /api/shares/paths` (`{path: share_id}` map for File Manager badges), `POST /api/shares` (traversal/symlink safety under `/mnt`, exact-path `409` with `PATH_ALREADY_SHARED` / `PATH_SHARED_BY_OTHER`, nested parent/child `400` block, global name auto-suffix, auto-detected LAN CIDR for NFS — never `*`), `PUT /api/shares/:id`, `DELETE /api/shares/:id`, and `POST /api/shares/:id/join`.
+* **User/Password Sync (`auth_sync.go`)**: Transactional hooks (`CreateUserWithSync`, `ChangePasswordWithSync`, `DeleteUserWithSync`) ensuring Linux nologin account (`useradd -M -s /sbin/nologin` / `adduser`) and setting Samba password via `smbpasswd -s -a` stdin (never CLI args). Ready to plug into upcoming User CRUD handlers.
+* **NFS Subnet Hooks**: Wired `sharedriver.SyncNFSSubnet()` into `Network`'s `POST /api/network/confirm` callback (after `SavePermanent`) and once on startup in `main.go`.
+
+### 2.7 App Market & gRPC Plugin Framework (`proto/`, `controller/Market/`, `service/plugin/`)
+* **Architecture**: Native standalone binary plugins (no Docker/containers) communicating with Core over **Unix Domain Sockets (UDS)**: Core at `/var/run/litenas/core.sock`, per-plugin gRPC at `plugin-<id>.sock`, and optional plugin HTTP API at `plugin-<id>.http.sock`.
+* **Contract (`proto/plugin.proto` -> `proto/pluginpb/`)**: `CoreService` (`VerifyToken`, `GetSystemInfo`, `EmitEvent`) and `PluginService` (`HealthCheck`, `Shutdown`), compiled with `protoc-gen-go` + `protoc-gen-go-grpc`.
+* **Permission Enforcement (`permissions.go`, `grpc_server.go`)**: v1 scopes (`auth:verify`, `ws:push`, `sys:info`, `fs:mnt_ro`, `fs:mnt_rw`, `net:share`, `sys:disk`, `sys:exec`). Unary gRPC interceptor verifies `x-plugin-id` + per-launch random `x-plugin-secret` (constant-time) and checks SQLite `installed_plugins.permissions` before executing any RPC (`codes.PermissionDenied` if missing).
+* **Registry & Package Safety (`registry.go`)**: Decoupled `registry.json` index filtered by `runtime.GOARCH`, configurable mirrors/mgmt URL/dev token in `system_settings`, strict SHA256 verification (deletes file on mismatch), Zip Slip-proof `.tar.gz` extraction (blocks traversal, absolute paths, symlinks/hardlinks, size caps), and `data/` preservation across upgrades.
+* **Process Supervisor (`manager.go`)**: Injects `LITENAS_CORE_SOCK`, `LITENAS_PLUGIN_ID`, `LITENAS_PLUGIN_SECRET`, `LITENAS_PLUGIN_DATA`, `LITENAS_PLUGIN_HTTP_SOCK`, `LITENAS_PLUGIN_GRPC_SOCK`; redirects logs to `/var/log/litenas/plugins/<id>.log`; graceful stop (gRPC `Shutdown` -> `SIGTERM` -> 5s -> `SIGKILL`); exponential backoff auto-restart (max 5 retries); async `AutoStartAll` on Core startup (never blocks on remote server).
+* **HTTP Endpoints**: Admin-only `/api/market/*` (`GET /registry` returning HTTP `503` when unreachable, `GET/PUT /settings`, `POST /install`, developer-gated `POST /upload` requiring `LITENAS_DEV_MODE=1` or valid `dev_token`); `/api/plugins/installed` (works offline); admin `POST /api/plugins/:id/action` & `DELETE /api/plugins/:id?keep_data=true`; authenticated `ANY /api/plugins/:id/*path` UDS reverse proxy (injecting verified `X-User-Id`, `X-Username`, `X-User-Role`); and static UI serving at `GET /plugins/:id/web/*filepath`.
+
 ---
 
 ## 3. Agreed Architecture Decisions (For Upcoming Work)
 
-### 3.1 SMB / Samba & NFS Shares (Next Priority)
-* **Source of Truth**: Store all share rules in SQLite `shares` table. Never parse/regex-edit `/etc/samba/smb.conf` directly. Always fully re-render `/etc/litenas/smb_shares.conf` (included via `include =` in `smb.conf`) and `/etc/exports.d/litenas.exports`, then hot-reload (`smbcontrol all reload-config` / `exportfs -ra`).
-* **User/Password Sync Hook**: Since Samba uses its own `tdbsam` DB, add transactional hooks on **User Create**, **Password Change**, and **User Delete** to sync Linux nologin account (`useradd -M -s /sbin/nologin`) and Samba password (`smbpasswd -s -a` / `smbpasswd -x`). Roll back DB action if hook fails.
-* **UI/UX Flow**: Right-click "Share" in file manager + centralized Share Management panel (users manage own; admins manage all).
-  * **SMB options**: `share_name` (globally unique, auto-suffix on collision), `guest_ok`, `browseable` (List view), `read_only`.
-  * **NFS options**: Checkbox to enable alongside SMB; **no username/password**. Restrict to local LAN CIDR (auto-detected, never default to `*`), plus `read_only` toggle.
-* **NFS Subnet Change Hooks**:
-  1. Primary hook inside `Network` module's `POST /api/network/confirm` (`SavePermanent`) callback.
-  2. Fallback check on LiteNAS startup (for DHCP subnet changes).
-* **Conflict & Nesting Rules**:
-  * Exact same physical path: If owned by self -> edit; if owned by another user -> check filesystem permission/admin status and prompt to append user to `AllowedUsers`.
-  * Parent/child nested paths: **Block** and instruct user to manage the existing share (prevents privilege escalation).
+* **Cloud Drive as External gRPC Plugin**: Core Cloud Drive (MD5 deduplication pool) will be developed and distributed as an external native gRPC plugin rather than compiled into LiteNAS Core.
 
 ---
 
 ## 4. Pending Roadmap (Not Started)
 
-1. **Network Shares (SMB / NFS)** — Design finalized (see Section 3.1 above).
-2. **Core Cloud Drive (MD5 Storage Pool)** — Deduplication, sharded physical path (`/mnt/pool/ab/cd/<md5>`), instant upload (秒传) lookup table.
-3. **Multi-User & Granular ACL** — Non-admin user CRUD, disable/reset password, per-folder permissions (`ro`/`rw`/`hidden`) integrated with `FilePolicy` middleware.
-4. **System Infrastructure & Maintenance (remaining)** — Log viewer (`dmesg`/`journalctl`/audit logs), self-update, DB backup/restore. (Power control, DB-backed hostname, and NTP/time sync completed — see Section 2.5.)
-5. **Hardware Power & Automation** — HDD spindown (`hdparm`), lightweight Cron scheduler (auto-SMART, DB backup, temp cleanup).
-6. **App Market** — Docker container management.
+1. **Cloud Drive Plugin (External gRPC Plugin)** — MD5 deduplication, sharded physical path (`/mnt/pool/ab/cd/<md5>`), instant upload (秒传) lookup table; built on top of Section 2.7 plugin framework.
+2. **Multi-User & Granular ACL** — Non-admin user CRUD, disable/reset password, per-folder permissions (`ro`/`rw`/`hidden`) integrated with `FilePolicy` middleware (wire in `sharedriver.CreateUserWithSync` / `ChangePasswordWithSync` / `DeleteUserWithSync`).
+3. **System Infrastructure & Maintenance (remaining)** — Log viewer (`dmesg`/`journalctl`/audit logs), self-update, DB backup/restore. (Power control, DB-backed hostname, and NTP/time sync completed — see Section 2.5.)
+4. **Hardware Power & Automation** — HDD spindown (`hdparm`), lightweight Cron scheduler (auto-SMART, DB backup, temp cleanup).
 
 ---
 
